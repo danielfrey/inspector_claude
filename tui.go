@@ -249,7 +249,7 @@ func (m model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, tea.Quit
-	case "up", "ctrl+p":
+	case "up":
 		if m.cursor > 0 {
 			m.cursor--
 		}
@@ -279,6 +279,11 @@ func (m model) updateList(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+o":
 		if len(m.filtered) > 0 {
 			m.openSession(m.filtered[m.cursor])
+		}
+		return m, nil
+	case "ctrl+p":
+		if len(m.filtered) > 0 {
+			m.exportPDF(m.filtered[m.cursor], pdfQA)
 		}
 		return m, nil
 	case "ctrl+r":
@@ -315,7 +320,7 @@ func (m model) updateProjects(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.activePane = 1
 		}
 		return m, nil
-	case "up", "ctrl+p":
+	case "up":
 		m.moveProjects(-1)
 		return m, nil
 	case "down", "ctrl+n":
@@ -335,6 +340,11 @@ func (m model) updateProjects(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+o":
 		if m.curSessions() > 0 {
 			m.openSession(m.groups[m.projCursor].Sessions[m.sessCursor])
+		}
+		return m, nil
+	case "ctrl+p":
+		if m.curSessions() > 0 {
+			m.exportPDF(m.groups[m.projCursor].Sessions[m.sessCursor], pdfQA)
 		}
 		return m, nil
 	case "ctrl+r":
@@ -429,6 +439,8 @@ func (m model) updateDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "ctrl+o":
 		m.openSession(m.cur) // render to HTML and open in the browser
+	case "ctrl+p":
+		m.exportPDF(m.cur, m.techLevel) // PDF at the detail level on screen
 	case "ctrl+r", "R":
 		return m, resumeCmd(m.cur) // continue this chat in claude, in its own cwd
 	}
@@ -603,6 +615,27 @@ func (m *model) openSession(s session.Session) {
 	m.flash = "opened in browser ↗"
 }
 
+// exportPDF renders a session to a PDF file and hands it to the system's PDF
+// viewer, from where it can be printed or saved. detail mirrors the "t" levels:
+// 0 = questions + answers, 1 = + narration, 2 = + tool calls and results.
+func (m *model) exportPDF(s session.Session, detail int) {
+	entries, err := session.ReadEntries(s.Path)
+	if err != nil {
+		m.flash = "pdf failed: " + err.Error()
+		return
+	}
+	path, err := savePDF(s, entries, detail)
+	if err != nil {
+		m.flash = "pdf failed: " + err.Error()
+		return
+	}
+	if err := openInBrowser(path); err != nil {
+		m.flash = "wrote " + path + " (open failed: " + err.Error() + ")"
+		return
+	}
+	m.flash = "pdf opened ↗"
+}
+
 func (m *model) jumpMatch(dir int) {
 	if len(m.matches) == 0 {
 		return
@@ -691,7 +724,7 @@ func (m model) updateTOC(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc", "q", "c", "left", "h":
 		m.mode = modeDetail
 		return m, nil
-	case "up", "k", "ctrl+p":
+	case "up", "k":
 		if m.tocCursor > 0 {
 			m.tocCursor--
 		}
@@ -798,7 +831,7 @@ func (m model) viewList() string {
 		b.WriteString("\n")
 	}
 	b.WriteString(stDim.Render(strings.Repeat("─", m.w)) + "\n")
-	foot := "↑↓ move · enter open · ^o browser · ^r resume · tab projects · type search · esc clear/quit"
+	foot := "↑↓ move · enter open · ^o browser · ^p pdf · ^r resume · tab projects · type search · esc clear/quit"
 	if m.flash != "" {
 		foot = m.flash
 	}
@@ -831,7 +864,7 @@ func (m model) viewProjects() string {
 		b.WriteString(left[i] + " " + sep + " " + right[i] + "\n")
 	}
 	b.WriteString(stDim.Render(strings.Repeat("─", m.w)) + "\n")
-	foot := "tab list · ←/→ pane · ↑↓ move · enter open · ^o browser · ^r resume · esc quit"
+	foot := "tab list · ←/→ pane · ↑↓ move · enter open · ^o browser · ^p pdf · ^r resume · esc quit"
 	if m.flash != "" {
 		foot = m.flash
 	}
@@ -945,7 +978,7 @@ func (m model) viewDetail() string {
 	if m.isearch {
 		b.WriteString(m.dinput.View())
 	} else {
-		b.WriteString(stDim.Render("↑↓/jk scroll · ⇧↑↓ Q&A · c toc · / search · n/N match · t tech · f follow · ^o browser · ^r resume · esc back"))
+		b.WriteString(stDim.Render("↑↓/jk scroll · ⇧↑↓ Q&A · c toc · / search · n/N match · t tech · f follow · ^o browser · ^p pdf · ^r resume · esc back"))
 	}
 	return b.String()
 }
@@ -968,6 +1001,14 @@ func renderKindLine(l Line, q string) string {
 		return stClaudeHdr.Render(l.Text)
 	case kThinking:
 		return stThink.Render(l.Text)
+	case kMeta, kAgent:
+		// Machine-written turns and subagent transcripts: dimmed, with their
+		// headers and boundaries picked out so the fold is easy to see.
+		if t := strings.TrimSpace(l.Text); strings.HasPrefix(t, "⚑") || strings.HasPrefix(t, "⟲") ||
+			strings.HasPrefix(t, "⚙") || strings.HasPrefix(t, "╭") || strings.HasPrefix(t, "╰") {
+			return emit(overlay([]span{{l.Text, stToolHdr}}, q))
+		}
+		return emit(overlay([]span{{l.Text, stThink}}, q))
 	case kTool:
 		if strings.HasPrefix(strings.TrimSpace(l.Text), "⚙") {
 			return emit(overlay([]span{{l.Text, stToolHdr}}, q))

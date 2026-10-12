@@ -95,7 +95,28 @@ func renderSessionHTML(s session.Session, entries []session.Entry) string {
 		pending = pending[:0]
 	}
 
+	// A subagent's transcript is collected while its entries stream past and
+	// emitted as one collapsible block, so a whole agent run reads as a single
+	// foldable unit rather than dozens of loose sections.
+	var agentBuf []session.Entry
+	agentLabel := ""
+	flushAgent := func() {
+		if len(agentBuf) == 0 {
+			return
+		}
+		pending = append(pending, detailsBlock("⚙ agent · "+escapeHTML(agentLabel), plainEntries(agentBuf)))
+		agentBuf, agentLabel = nil, ""
+	}
+
 	for _, e := range entries {
+		if e.AgentDepth > 0 {
+			if agentLabel == "" {
+				agentLabel = e.AgentLabel
+			}
+			agentBuf = append(agentBuf, e)
+			continue
+		}
+		flushAgent()
 		if e.Message == nil {
 			continue
 		}
@@ -104,6 +125,15 @@ func renderSessionHTML(s session.Session, entries []session.Entry) string {
 			case "text":
 				if strings.TrimSpace(blk.Text) == "" {
 					continue
+				}
+				// Task notifications and the compaction summary arrive as user
+				// turns but are machine text; showing them as "You" misattributes
+				// them, so they are folded away with the other technical blocks.
+				if e.Type == "user" {
+					if k := e.UserKind(); k != session.UserTyped {
+						pending = append(pending, detailsBlock(escapeHTML(metaHeader(k)), blk.Text))
+						continue
+					}
 				}
 				flushTech()
 				role, cls := "Claude", "assistant"
@@ -162,6 +192,7 @@ func renderSessionHTML(s session.Session, entries []session.Entry) string {
 			}
 		}
 	}
+	flushAgent()
 	flushTech()
 
 	b.WriteString(renderTOC(toc))
@@ -169,6 +200,23 @@ func renderSessionHTML(s session.Session, entries []session.Entry) string {
 	b.WriteString(body.String())
 	b.WriteString("</main>\n<footer>rendered by inspector_claude</footer>\n" + htmlScript + "</body></html>")
 	return b.String()
+}
+
+// plainEntries flattens a run of entries (a subagent transcript) to the plain
+// text shown inside its collapsible block. The run is lifted to depth 0 first,
+// so it carries no boundary line of its own — the enclosing block already names
+// the agent — while agents nested inside it keep theirs.
+func plainEntries(entries []session.Entry) string {
+	if len(entries) == 0 {
+		return ""
+	}
+	base := entries[0].AgentDepth
+	lifted := make([]session.Entry, len(entries))
+	for i, e := range entries {
+		e.AgentDepth -= base
+		lifted[i] = e
+	}
+	return strings.Join(lineTexts(renderEntries(lifted), false), "\n")
 }
 
 // tocEntry is one line of the table of contents, pointing at an anchor in the
@@ -219,7 +267,10 @@ func answerTextBlocks(entries []session.Entry) map[int]bool {
 		}
 	}
 	for _, e := range entries {
-		if e.Message == nil {
+		// Subagent entries are not part of the main conversation's turn
+		// structure; every consumer of this index skips them the same way, so
+		// the ordinals stay aligned.
+		if e.Message == nil || e.AgentDepth > 0 {
 			continue
 		}
 		for _, blk := range e.Message.Blocks() {
@@ -243,7 +294,9 @@ func answerTextBlocks(entries []session.Entry) map[int]bool {
 func tocLabel(text string) string {
 	for _, ln := range strings.Split(text, "\n") {
 		ln = strings.TrimSpace(ln)
-		if ln == "" {
+		// Pasted content and command invocations arrive wrapped in markup;
+		// the wrapper is not what the turn is about.
+		if ln == "" || strings.HasPrefix(ln, "<") {
 			continue
 		}
 		ln = oneLine(stripMarkers(strings.TrimLeft(ln, "#> ")))

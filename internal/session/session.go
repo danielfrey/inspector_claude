@@ -33,6 +33,49 @@ type Entry struct {
 	Summary     string   `json:"summary"` // present on type=="summary" lines
 	AITitle     string   `json:"aiTitle"` // present on type=="ai-title" lines
 	Message     *Message `json:"message"`
+
+	// Not every type=="user" line is something the person typed: background
+	// tasks and agents post their results as user turns, and a compaction
+	// injects its summary the same way. These markers tell them apart.
+	IsCompactSummary bool         `json:"isCompactSummary"`
+	PromptSource     string       `json:"promptSource"` // "typed" (human) or "system"
+	Origin           *EntryOrigin `json:"origin"`
+
+	// Set by ReadEntries on entries spliced in from a subagent transcript;
+	// never present in the file itself. Depth 0 is the main conversation.
+	AgentDepth int    `json:"-"`
+	AgentLabel string `json:"-"`
+}
+
+// EntryOrigin says where a turn came from; "human" for a typed prompt,
+// "task-notification" for the report a background task or agent posts back.
+type EntryOrigin struct {
+	Kind string `json:"kind"`
+}
+
+// UserKind classifies a type=="user" entry. Transcripts predating these
+// markers have neither field set, so they fall through to UserTyped and keep
+// rendering exactly as before.
+type UserKind int
+
+const (
+	UserTyped   UserKind = iota // a prompt the person actually wrote
+	UserTask                    // a <task-notification> from a background task or agent
+	UserCompact                 // the summary injected when the context was compacted
+	UserSystem                  // any other system-generated turn
+)
+
+// UserKind reports what produced this user turn.
+func (e Entry) UserKind() UserKind {
+	switch {
+	case e.IsCompactSummary:
+		return UserCompact
+	case e.Origin != nil && e.Origin.Kind == "task-notification":
+		return UserTask
+	case e.PromptSource == "system":
+		return UserSystem
+	}
+	return UserTyped
 }
 
 // Message holds a user or assistant turn. Content is either a JSON string or an
@@ -48,6 +91,7 @@ type Block struct {
 	Type      string          `json:"type"`
 	Text      string          `json:"text"`
 	Thinking  string          `json:"thinking"`
+	ID        string          `json:"id"` // tool_use block id; a subagent run is keyed by it
 	Name      string          `json:"name"`
 	Input     json.RawMessage `json:"input"`
 	Content   json.RawMessage `json:"content"`
@@ -305,6 +349,12 @@ func scanFile(path, dirName string) (Session, error) {
 		return Session{}, err
 	}
 
+	// Subagent transcripts are part of the session's content, so searching has
+	// to reach into them — otherwise a session whose only mention of a term is
+	// inside an agent's run cannot be found. They do not count towards MsgCount,
+	// which stays a measure of the conversation proper.
+	indexSubagents(path, &plain)
+
 	if s.ProjectPath != "" {
 		s.Project = filepath.Base(s.ProjectPath)
 	} else {
@@ -317,9 +367,63 @@ func scanFile(path, dirName string) (Session, error) {
 	return s, nil
 }
 
+// indexSubagents appends the text of every subagent transcript of a session to
+// the session's search index.
+func indexSubagents(path string, plain *strings.Builder) {
+	files, _ := filepath.Glob(filepath.Join(subagentDir(path), "agent-*.jsonl"))
+	for _, f := range files {
+		es, err := readJSONL(f)
+		if err != nil {
+			continue
+		}
+		for _, e := range es {
+			if e.Message == nil {
+				continue
+			}
+			for _, b := range e.Message.Blocks() {
+				if txt := b.PlainText(); txt != "" {
+					plain.WriteString(txt)
+					plain.WriteByte('\n')
+				}
+			}
+		}
+	}
+}
+
 // ReadEntries re-reads and returns every parseable entry of a transcript, in
 // order. Used when opening a session for detailed rendering.
+//
+// Since Claude Code 2.1 a subagent's work is no longer inlined as sidechain
+// entries; it lives in its own file under <dir>/<session-id>/subagents/. Those
+// transcripts are spliced in right after the tool_use that spawned them, each
+// entry tagged with AgentDepth/AgentLabel so renderers can indent and fold
+// them. Without this the agent's entire run is invisible — in the transcript
+// that prompted this, three agents accounted for 1.9 MB of 5.9 MB.
 func ReadEntries(path string) ([]Entry, error) {
+	out, err := readJSONL(path)
+	if err != nil {
+		return nil, err
+	}
+	agents := readSubagents(path, out)
+	if len(agents) == 0 {
+		return out, nil
+	}
+	used := map[string]bool{}
+	out = spliceAgents(out, agents, used, 0)
+	// An agent whose spawning tool_use is missing (truncated or rewritten
+	// transcript) would otherwise vanish silently; append it at the end.
+	for _, id := range sortedKeys(agents) {
+		if used[id] {
+			continue
+		}
+		used[id] = true
+		out = append(out, tagAgent(spliceAgents(agents[id].entries, agents, used, 1), agents[id].label())...)
+	}
+	return out, nil
+}
+
+// readJSONL parses one transcript file, skipping malformed lines.
+func readJSONL(path string) ([]Entry, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -340,6 +444,112 @@ func ReadEntries(path string) ([]Entry, error) {
 		out = append(out, e)
 	}
 	return out, sc.Err()
+}
+
+// subagent is one agent-*.jsonl transcript plus the agent-*.meta.json beside it.
+type subagent struct {
+	agentType   string
+	description string
+	entries     []Entry
+}
+
+// label is the one-line heading shown where the agent's run is spliced in.
+func (a subagent) label() string {
+	switch {
+	case a.agentType != "" && a.description != "":
+		return a.agentType + " · " + a.description
+	case a.description != "":
+		return a.description
+	case a.agentType != "":
+		return a.agentType
+	}
+	return "agent"
+}
+
+// subagentDir is <dir>/<session-id>/subagents for a transcript at <dir>/<id>.jsonl.
+func subagentDir(path string) string {
+	id := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+	return filepath.Join(filepath.Dir(path), id, "subagents")
+}
+
+// readSubagents loads every subagent transcript belonging to a session, keyed
+// by the tool_use id that spawned it. entries is only used to fall back on the
+// session id when the file name cannot supply one.
+func readSubagents(path string, entries []Entry) map[string]subagent {
+	files, _ := filepath.Glob(filepath.Join(subagentDir(path), "agent-*.jsonl"))
+	if len(files) == 0 {
+		return nil
+	}
+	out := map[string]subagent{}
+	for _, f := range files {
+		var meta struct {
+			AgentType   string `json:"agentType"`
+			Description string `json:"description"`
+			ToolUseID   string `json:"toolUseId"`
+		}
+		if raw, err := os.ReadFile(strings.TrimSuffix(f, ".jsonl") + ".meta.json"); err == nil {
+			_ = json.Unmarshal(raw, &meta)
+		}
+		es, err := readJSONL(f)
+		if err != nil || len(es) == 0 {
+			continue
+		}
+		key := meta.ToolUseID
+		if key == "" {
+			key = strings.TrimSuffix(filepath.Base(f), ".jsonl")
+		}
+		out[key] = subagent{agentType: meta.AgentType, description: meta.Description, entries: es}
+	}
+	return out
+}
+
+// spliceAgents inserts each agent's transcript after the tool_use that spawned
+// it. depth guards against an agent referring (directly or through metadata
+// damage) back into its own chain.
+func spliceAgents(entries []Entry, agents map[string]subagent, used map[string]bool, depth int) []Entry {
+	if depth > 4 {
+		return entries
+	}
+	out := make([]Entry, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e)
+		if e.Message == nil {
+			continue
+		}
+		for _, b := range e.Message.Blocks() {
+			if b.Type != "tool_use" || b.ID == "" || used[b.ID] {
+				continue
+			}
+			a, ok := agents[b.ID]
+			if !ok {
+				continue
+			}
+			used[b.ID] = true
+			out = append(out, tagAgent(spliceAgents(a.entries, agents, used, depth+1), a.label())...)
+		}
+	}
+	return out
+}
+
+// tagAgent pushes a run of entries one level deeper and names the level it
+// just entered, leaving labels of nested agents untouched.
+func tagAgent(entries []Entry, label string) []Entry {
+	for i := range entries {
+		entries[i].AgentDepth++
+		if entries[i].AgentLabel == "" {
+			entries[i].AgentLabel = label
+		}
+	}
+	return entries
+}
+
+func sortedKeys(m map[string]subagent) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func parseTime(s string) time.Time {

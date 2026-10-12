@@ -22,9 +22,25 @@ const (
 	kTableHead                    // markdown table header row
 	kTableRow                     // markdown table data row
 	kTableSep                     // markdown table separator row
+	kMeta                         // a "user" turn nobody typed (technical)
+	kAgent                        // a subagent's transcript (technical)
 )
 
-func (k lineKind) tech() bool { return k == kThinking || k == kTool }
+func (k lineKind) tech() bool {
+	return k == kThinking || k == kTool || k == kMeta || k == kAgent
+}
+
+// metaHeader labels a user turn that the person did not type, so a machine's
+// (usually English) text is never presented as their own words.
+func metaHeader(k session.UserKind) string {
+	switch k {
+	case session.UserTask:
+		return "⚑ TASK NOTIFICATION  (reported by a background task — not typed)"
+	case session.UserCompact:
+		return "⟲ CONTEXT COMPACTED  (auto-generated summary — not typed)"
+	}
+	return "⚙ SYSTEM TURN  (not typed)"
+}
 
 // Line is one rendered display line plus its kind. The kind drives styling
 // (in the TUI) and the conversation-only filter (hide technical lines). Step
@@ -40,12 +56,32 @@ type Line struct {
 func renderEntries(entries []session.Entry) []Line {
 	isAnswer := answerTextBlocks(entries)
 	asstN := 0
+	depth := 0
 	var lines []Line
 	add := func(ss []Line) { lines = append(lines, ss...) }
 	one := func(text string, k lineKind) { lines = append(lines, Line{Text: text, Kind: k}) }
 
 	for _, e := range entries {
+		// Entering or leaving a subagent's transcript: mark the boundary, so a
+		// reader can tell the agent's words from the main conversation's.
+		if e.AgentDepth != depth {
+			for d := depth; d > e.AgentDepth; d-- {
+				one(strings.Repeat("  ", d)+"╰─ end of agent", kAgent)
+			}
+			for d := depth + 1; d <= e.AgentDepth; d++ {
+				one("", kAgent)
+				one(strings.Repeat("  ", d)+"╭─ agent · "+e.AgentLabel, kAgent)
+			}
+			depth = e.AgentDepth
+		}
 		if e.Message == nil {
+			continue
+		}
+		// A subagent's whole run is secondary material: it is rendered with the
+		// same grammar, then folded into one technical kind so the conversation
+		// filter and the condensed detail levels can drop it wholesale.
+		if e.AgentDepth > 0 {
+			add(foldAgent(e, strings.Repeat("  ", e.AgentDepth)))
 			continue
 		}
 		for _, b := range e.Message.Blocks() {
@@ -55,6 +91,14 @@ func renderEntries(entries []session.Entry) []Line {
 					continue
 				}
 				if e.Type == "user" {
+					if k := e.UserKind(); k != session.UserTyped {
+						one("", kMeta)
+						one(metaHeader(k), kMeta)
+						for _, l := range splitLines(b.Text) {
+							one(l, kMeta)
+						}
+						continue
+					}
 					one("", kText)
 					one("▶ YOU", kHeaderYou)
 					add(markdownBlock(b.Text))
@@ -99,10 +143,51 @@ func renderEntries(entries []session.Entry) []Line {
 			}
 		}
 	}
+	for d := depth; d > 0; d-- {
+		lines = append(lines, Line{Text: strings.Repeat("  ", d) + "╰─ end of agent", Kind: kAgent})
+	}
 	for len(lines) > 0 && lines[0].Text == "" {
 		lines = lines[1:]
 	}
 	return lines
+}
+
+// foldAgent renders one entry of a subagent transcript: the usual blocks,
+// indented and retagged as kAgent.
+func foldAgent(e session.Entry, pad string) []Line {
+	var out []Line
+	for _, b := range e.Message.Blocks() {
+		switch b.Type {
+		case "text", "thinking":
+			txt := b.PlainText()
+			if strings.TrimSpace(txt) == "" {
+				continue
+			}
+			who := "● agent"
+			if e.Type == "user" {
+				who = "▶ prompt"
+			}
+			if b.Type == "thinking" {
+				who = "· thinking"
+			}
+			out = append(out, Line{Text: pad + who, Kind: kAgent})
+			for _, l := range splitLines(txt) {
+				out = append(out, Line{Text: pad + l, Kind: kAgent})
+			}
+		case "tool_use":
+			out = append(out, Line{Text: pad + "  ⚙ " + b.Name + "  " + summarizeInput(b.Input), Kind: kAgent})
+		case "tool_result":
+			txt := strings.TrimRight(b.PlainText(), "\n")
+			if strings.TrimSpace(txt) == "" {
+				continue
+			}
+			out = append(out, Line{Text: pad + "  ⎿ result:", Kind: kAgent})
+			for _, l := range indent(splitLines(truncate(txt, 4000)), pad+"    ") {
+				out = append(out, Line{Text: l, Kind: kAgent})
+			}
+		}
+	}
+	return out
 }
 
 // markdownBlock splits a text block into lines, recognizing fenced code blocks
@@ -277,9 +362,14 @@ func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+// truncate clips s to n characters. It counts and cuts by rune, never by byte:
+// a byte-wise cut lands inside a multi-byte character and emits invalid UTF-8,
+// which corrupts the rendered output (and makes tools like grep treat it as a
+// binary file).
 func truncate(s string, n int) string {
-	if len(s) <= n {
+	r := []rune(s)
+	if len(r) <= n {
 		return s
 	}
-	return s[:n] + fmt.Sprintf(" …(+%d chars)", len(s)-n)
+	return string(r[:n]) + fmt.Sprintf(" …(+%d chars)", len(r)-n)
 }

@@ -33,6 +33,9 @@ func main() {
 		convFlag   = flag.Bool("conversation", false, "with --show: hide tool calls/results/thinking")
 		htmlFlag   = flag.String("html", "", "render one session (by id or path) as HTML to stdout")
 		openFlag   = flag.String("open", "", "render one session and open it in the browser, then exit")
+		pdfFlag    = flag.String("pdf", "", "render one session (by id or path) as PDF")
+		outFlag    = flag.String("out", "", "with --pdf: output file (\"-\" = stdout); default: temp file, opened")
+		detailFlag = flag.Int("detail", 0, "with --pdf: 0 = questions+answers, 1 = +steps, 2 = +tool calls")
 		resumeFlag = flag.String("resume", "", "resume one session (by id or path) with claude, in its own directory")
 		versFlag   = flag.Bool("version", false, "print version and exit")
 	)
@@ -56,6 +59,8 @@ func main() {
 	switch {
 	case *resumeFlag != "":
 		cliResume(sessions, *resumeFlag)
+	case *pdfFlag != "":
+		cliPDF(sessions, *pdfFlag, *outFlag, *detailFlag)
 	case *htmlFlag != "":
 		cliHTML(sessions, *htmlFlag, false)
 	case *openFlag != "":
@@ -182,4 +187,57 @@ func trunc(s string, n int) string {
 		return string(r[:n])
 	}
 	return string(r[:n-1]) + "…"
+}
+
+// cliPDF renders a session to PDF: to out, to stdout when out is "-", or (by
+// default) to a temp file that is handed to the system's PDF viewer — from
+// where it can be printed or saved.
+func cliPDF(sessions []session.Session, ref, out string, detail int) {
+	s := findSession(sessions, ref)
+	if s == nil {
+		fmt.Fprintf(os.Stderr, "inspector_claude: no session matching %q\n", ref)
+		os.Exit(1)
+	}
+	entries, err := session.ReadEntries(s.Path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "inspector_claude:", err)
+		os.Exit(1)
+	}
+	if detail < pdfQA || detail > pdfTech {
+		fmt.Fprintf(os.Stderr, "inspector_claude: --detail must be %d..%d\n", pdfQA, pdfTech)
+		os.Exit(1)
+	}
+
+	if out == "-" {
+		data, err := renderSessionPDF(*s, entries, detail)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "inspector_claude:", err)
+			os.Exit(1)
+		}
+		os.Stdout.Write(data)
+		return
+	}
+	if out != "" {
+		data, err := renderSessionPDF(*s, entries, detail)
+		if err == nil {
+			err = os.WriteFile(out, data, 0644)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "inspector_claude:", err)
+			os.Exit(1)
+		}
+		fmt.Fprintln(os.Stderr, "wrote", out)
+		return
+	}
+
+	path, err := savePDF(*s, entries, detail)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "inspector_claude:", err)
+		os.Exit(1)
+	}
+	if err := openInBrowser(path); err != nil {
+		fmt.Fprintln(os.Stderr, "inspector_claude: wrote", path, "but could not open it:", err)
+		os.Exit(1)
+	}
+	fmt.Fprintln(os.Stderr, "opened", path)
 }

@@ -48,6 +48,8 @@ inspector_claude --search "kamal 2.8"  # sessions matching a query, most hits fi
 inspector_claude --show <session-id>   # print one session (id, id-prefix, or path)
 inspector_claude --show <id> --conversation  # conversation only (no tool calls/thinking)
 inspector_claude --resume <session-id>  # continue that chat in claude, in its own cwd
+inspector_claude --pdf <session-id>     # render as PDF and open it (print from there)
+inspector_claude --pdf <id> --out x.pdf  # write the PDF to a file ("-" = stdout)
 inspector_claude --root /path/to/dir   # use a non-default transcripts root
 ```
 
@@ -66,7 +68,7 @@ chat from either:
 |----------|------|--------|
 | List/Proj | type           | full-text search across **all** sessions |
 | List/Proj | `tab`          | switch between list and projects view |
-| List     | `↑`/`↓`, `ctrl+p`/`ctrl+n` | move selection |
+| List     | `↑`/`↓`, `ctrl+n` | move selection |
 | List     | `pgup`/`pgdn`   | page |
 | List     | `enter`         | open session |
 | List/Proj | `ctrl+r`       | resume the selected session in `claude` (its own cwd) |
@@ -84,6 +86,7 @@ chat from either:
 | Detail  | `ctrl+r` / `R`  | resume this session in `claude` (its own cwd) |
 | Detail  | `r`             | reload now (Cmd-R is captured by the terminal/OS) |
 | List/Proj/Detail | `ctrl+o` | open this chat in the browser (standalone HTML) |
+| List/Proj/Detail | `ctrl+p` | export this chat as PDF and open it (print from there) |
 | Detail  | `g` / `G`       | top / bottom |
 | Detail  | `esc` / `q`     | back to list |
 
@@ -107,6 +110,26 @@ Contents** sits above the conversation; each entry links to its section.
 
 Keys only fire without cmd/ctrl/alt, and are ignored while you type in a field —
 so the browser's own `⌘F` search keeps working.
+
+### Subagents and machine-written turns
+
+Two kinds of content are easy to misread in a raw transcript, so the viewer
+handles them explicitly:
+
+- **Subagent transcripts.** Since Claude Code 2.1 an agent's work is no longer
+  inlined; it lives in `<session-id>/subagents/agent-*.jsonl` next to the
+  session file. Those runs are read and spliced in right after the tool call
+  that spawned them, marked `╭─ agent · <type> · <description>` and indented
+  (a `<details>` block in the browser and PDF views). They are also part of the
+  full-text search, so a session can be found by something only its agent said.
+- **Turns nobody typed.** A background task reports back as a `user` turn, and a
+  compaction injects its summary the same way — both usually in English, even in
+  a conversation held in another language. They are labelled `⚑ TASK
+  NOTIFICATION` and `⟲ CONTEXT COMPACTED` instead of `▶ YOU`, and kept out of
+  the table of contents, which stays an index of real questions and answers.
+
+Both count as technical content: detail level `2` shows them, the
+conversation-only view and the condensed levels leave them out.
 
 ### Two independent searches
 
@@ -144,6 +167,29 @@ and, if you are scrolled to the bottom, tails new turns as they are written —
 so you can watch a session happening in another Claude Code window in real time.
 Press `f` to pause/resume following, `r` to reload immediately.
 
+### Print as PDF
+
+`ctrl+p` renders the current chat to a **PDF** under your temp dir and opens it in
+the default viewer — ready to print or to save. By default the PDF holds the
+conversation only: your questions and Claude's final answers, with no thinking,
+tool calls or tool results. From the CLI:
+
+```sh
+inspector_claude --pdf <id>               # render + open in the PDF viewer
+inspector_claude --pdf <id> --out x.pdf   # write to a file
+inspector_claude --pdf <id> --out - > x.pdf  # write to stdout
+inspector_claude --pdf <id> --detail 1    # + Claude's intermediate steps
+inspector_claude --pdf <id> --detail 2    # + thinking, tool calls and results
+```
+
+`--detail` is the CLI's version of the `t` key, and `ctrl+p` from an open chat
+exports at the detail level currently on screen. The PDF is typeset directly
+(A4, markdown as real typography: headings, bold/italic, inline code, lists,
+blockquotes, code boxes and tables), with a clickable table of contents of all
+questions and answers plus their page numbers. Fonts are compiled into the
+binary, so this needs no browser, no headless Chrome and no system fonts — it is
+still one static executable, about 2 MB larger for it.
+
 ### Source badge
 
 Each session shows how it was launched, read from the transcript's `entrypoint`
@@ -171,5 +217,7 @@ degrade rendering — never crash the tool.
 main.go                     CLI entry, flags, plain-CLI modes (--list/--search/--show)
 tui.go                      Bubble Tea model: list + detail views, search, highlight
 render.go                   transcript entries -> display lines
+html.go                     transcript entries -> standalone HTML (--html/--open)
+pdf.go                      transcript entries -> PDF (--pdf), fonts embedded
 internal/session/session.go tolerant JSONL reader + on-disk index (Scan/ReadEntries)
 ```
