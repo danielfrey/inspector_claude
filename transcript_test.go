@@ -214,6 +214,46 @@ func TestSubagentTranscriptIsSplicedIn(t *testing.T) {
 	}
 }
 
+func TestAgentRunRenderedAloneIsStillTheAgents(t *testing.T) {
+	// What the browser and PDF views do: hand one agent's run to the renderer
+	// on its own, to fold into a block. Its prompts are the agent's, so they
+	// must not come back wearing the person's "YOU" header.
+	run := []session.Entry{
+		{AgentDepth: 1, AgentLabel: "Explore · Explore Vertragsvorlage placeholders",
+			Type: "user", Message: blocks("user", text("AGENT-PROMPT"))},
+		{AgentDepth: 1, AgentLabel: "Explore · Explore Vertragsvorlage placeholders",
+			Type: "assistant", Message: blocks("assistant", text("AGENT-BEFUND"))},
+	}
+	lines := renderEntries(run)
+	for _, l := range lines {
+		if l.Kind == kHeaderYou || strings.Contains(l.Text, "▶ YOU") {
+			t.Fatalf("agent prompt attributed to the user: %q", l.Text)
+		}
+		if l.Kind != kAgent {
+			t.Errorf("line %q is tagged %v, want kAgent", l.Text, l.Kind)
+		}
+	}
+	out := strings.Join(lineTexts(lines, false), "\n")
+	if !strings.Contains(out, "▶ prompt") || !strings.Contains(out, "AGENT-PROMPT") {
+		t.Errorf("agent prompt missing from %q", out)
+	}
+	// The enclosing block already names the agent, so the run adds no heading
+	// and no indent of its own.
+	if strings.Contains(out, "╭─ agent") {
+		t.Error("a run rendered on its own must not repeat the agent heading")
+	}
+	if strings.HasPrefix(out, " ") {
+		t.Error("a run rendered on its own must not be indented")
+	}
+	// Reached through a whole session, the same run does get both.
+	full := strings.Join(lineTexts(renderEntries(append([]session.Entry{
+		{Type: "user", Message: blocks("user", text("Frage"))},
+	}, run...)), false), "\n")
+	if !strings.Contains(full, "  ╭─ agent · Explore · Explore Vertragsvorlage placeholders") {
+		t.Errorf("in-session rendering lost the agent boundary:\n%s", full)
+	}
+}
+
 func TestOrphanedSubagentIsStillShown(t *testing.T) {
 	const id = "11111111-2222-3333-4444-555555555555"
 	main := []map[string]any{

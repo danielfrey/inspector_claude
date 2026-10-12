@@ -203,20 +203,12 @@ func renderSessionHTML(s session.Session, entries []session.Entry) string {
 }
 
 // plainEntries flattens a run of entries (a subagent transcript) to the plain
-// text shown inside its collapsible block. The run is lifted to depth 0 first,
-// so it carries no boundary line of its own — the enclosing block already names
-// the agent — while agents nested inside it keep theirs.
+// text shown inside its collapsible block. renderEntries takes its baseline
+// from the first entry, so the run carries no boundary line of its own — the
+// enclosing block already names the agent — while agents nested inside it keep
+// theirs.
 func plainEntries(entries []session.Entry) string {
-	if len(entries) == 0 {
-		return ""
-	}
-	base := entries[0].AgentDepth
-	lifted := make([]session.Entry, len(entries))
-	for i, e := range entries {
-		e.AgentDepth -= base
-		lifted[i] = e
-	}
-	return strings.Join(lineTexts(renderEntries(lifted), false), "\n")
+	return strings.Join(lineTexts(renderEntries(entries), false), "\n")
 }
 
 // tocEntry is one line of the table of contents, pointing at an anchor in the

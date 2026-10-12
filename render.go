@@ -53,24 +53,35 @@ type Line struct {
 }
 
 // renderEntries turns a session's entries into tagged display lines.
+//
+// The nesting level of entries[0] sets the baseline: rendering a whole session
+// starts at the main conversation, while rendering one agent's run on its own
+// (for the browser and PDF views, which fold it into a block that already names
+// the agent) starts inside that agent — with no boundary line and no indent of
+// its own, but still as agent material.
 func renderEntries(entries []session.Entry) []Line {
 	isAnswer := answerTextBlocks(entries)
 	asstN := 0
-	depth := 0
+	base := 0
+	if len(entries) > 0 {
+		base = entries[0].AgentDepth
+	}
+	depth := base
 	var lines []Line
 	add := func(ss []Line) { lines = append(lines, ss...) }
 	one := func(text string, k lineKind) { lines = append(lines, Line{Text: text, Kind: k}) }
+	pad := func(d int) string { return strings.Repeat("  ", d-base) }
 
 	for _, e := range entries {
 		// Entering or leaving a subagent's transcript: mark the boundary, so a
 		// reader can tell the agent's words from the main conversation's.
 		if e.AgentDepth != depth {
 			for d := depth; d > e.AgentDepth; d-- {
-				one(strings.Repeat("  ", d)+"╰─ end of agent", kAgent)
+				one(pad(d)+"╰─ end of agent", kAgent)
 			}
 			for d := depth + 1; d <= e.AgentDepth; d++ {
 				one("", kAgent)
-				one(strings.Repeat("  ", d)+"╭─ agent · "+e.AgentLabel, kAgent)
+				one(pad(d)+"╭─ agent · "+e.AgentLabel, kAgent)
 			}
 			depth = e.AgentDepth
 		}
@@ -79,9 +90,11 @@ func renderEntries(entries []session.Entry) []Line {
 		}
 		// A subagent's whole run is secondary material: it is rendered with the
 		// same grammar, then folded into one technical kind so the conversation
-		// filter and the condensed detail levels can drop it wholesale.
+		// filter and the condensed detail levels can drop it wholesale. This is
+		// keyed off the absolute depth, never the baseline: an agent's turns are
+		// the agent's, even when its run is what we were asked to render.
 		if e.AgentDepth > 0 {
-			add(foldAgent(e, strings.Repeat("  ", e.AgentDepth)))
+			add(foldAgent(e, pad(e.AgentDepth)))
 			continue
 		}
 		for _, b := range e.Message.Blocks() {
@@ -143,8 +156,8 @@ func renderEntries(entries []session.Entry) []Line {
 			}
 		}
 	}
-	for d := depth; d > 0; d-- {
-		lines = append(lines, Line{Text: strings.Repeat("  ", d) + "╰─ end of agent", Kind: kAgent})
+	for d := depth; d > base; d-- {
+		lines = append(lines, Line{Text: pad(d) + "╰─ end of agent", Kind: kAgent})
 	}
 	for len(lines) > 0 && lines[0].Text == "" {
 		lines = lines[1:]
