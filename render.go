@@ -72,7 +72,27 @@ func renderEntries(entries []session.Entry) []Line {
 	one := func(text string, k lineKind) { lines = append(lines, Line{Text: text, Kind: k}) }
 	pad := func(d int) string { return strings.Repeat("  ", d-base) }
 
+	// Context injected into the main conversation is gathered until the next
+	// visible entry and announced in one line (see context.go).
+	var ctx []session.ContextPart
+	flushCtx := func() {
+		if len(ctx) > 0 {
+			one("", kMeta)
+			one("  "+contextSummary(ctx), kMeta)
+			ctx = nil
+		}
+	}
+
 	for _, e := range entries {
+		if e.AgentDepth == 0 {
+			if parts := e.Context(); parts != nil {
+				ctx = append(ctx, parts...)
+				continue
+			}
+		}
+		if e.Message != nil || e.AgentDepth != depth {
+			flushCtx()
+		}
 		// Entering or leaving a subagent's transcript: mark the boundary, so a
 		// reader can tell the agent's words from the main conversation's.
 		if e.AgentDepth != depth {
@@ -156,6 +176,7 @@ func renderEntries(entries []session.Entry) []Line {
 			}
 		}
 	}
+	flushCtx()
 	for d := depth; d > base; d-- {
 		lines = append(lines, Line{Text: pad(d) + "╰─ end of agent", Kind: kAgent})
 	}

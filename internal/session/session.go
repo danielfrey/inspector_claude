@@ -41,10 +41,68 @@ type Entry struct {
 	PromptSource     string       `json:"promptSource"` // "typed" (human) or "system"
 	Origin           *EntryOrigin `json:"origin"`
 
+	// type=="attachment" lines record what Claude Code put into the model's
+	// context besides the conversation — environment, CLAUDE.md and memory,
+	// tool and skill listings, a file changed on disk — with Rendered holding
+	// the text as the model received it. See Context.
+	Attachment *EntryAttachment `json:"attachment"`
+	Rendered   json.RawMessage  `json:"rendered"`
+
 	// Set by ReadEntries on entries spliced in from a subagent transcript;
 	// never present in the file itself. Depth 0 is the main conversation.
 	AgentDepth int    `json:"-"`
 	AgentLabel string `json:"-"`
+}
+
+// EntryAttachment names the kind of an attachment line.
+type EntryAttachment struct {
+	Type string `json:"type"`
+}
+
+// ContextPart is one piece of context Claude Code injected into a session.
+type ContextPart struct {
+	Kind string // attachment type: "environment", "instructions", "skill_listing", ...
+	Text string // as the model received it, without the <system-reminder> wrapper
+}
+
+// notContext lists attachment kinds that carry text but are no context: the
+// running token budget Claude Code appends to nearly every turn, and a
+// message the person typed while Claude was still working.
+var notContext = map[string]bool{
+	"total_tokens_reminder": true,
+	"queued_command":        true,
+}
+
+// Context returns the context this entry injected, or nil for an entry that
+// is not an attachment or whose attachment holds no context text.
+func (e Entry) Context() []ContextPart {
+	if e.Type != "attachment" || e.Attachment == nil || len(e.Rendered) == 0 || notContext[e.Attachment.Type] {
+		return nil
+	}
+	var texts []string
+	var parts []struct {
+		Content string `json:"content"`
+	}
+	if json.Unmarshal(e.Rendered, &parts) == nil {
+		for _, p := range parts {
+			texts = append(texts, p.Content)
+		}
+	} else {
+		var s string
+		if json.Unmarshal(e.Rendered, &s) == nil {
+			texts = []string{s}
+		}
+	}
+	var out []ContextPart
+	for _, t := range texts {
+		t = strings.TrimSpace(t)
+		t = strings.TrimPrefix(t, "<system-reminder>")
+		t = strings.TrimSuffix(t, "</system-reminder>")
+		if t = strings.TrimSpace(t); t != "" {
+			out = append(out, ContextPart{Kind: e.Attachment.Type, Text: t})
+		}
+	}
+	return out
 }
 
 // EntryOrigin says where a turn came from; "human" for a typed prompt,
@@ -294,8 +352,8 @@ func scanFile(path, dirName string) (Session, error) {
 		if len(line) == 0 {
 			continue
 		}
-		var e Entry
-		if err := json.Unmarshal(line, &e); err != nil {
+		e, ok := decodeEntry(line)
+		if !ok {
 			continue
 		}
 		if s.ID == "" && e.SessionID != "" {
@@ -437,13 +495,35 @@ func readJSONL(path string) ([]Entry, error) {
 		if len(sc.Bytes()) == 0 {
 			continue
 		}
-		var e Entry
-		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
+		e, ok := decodeEntry(sc.Bytes())
+		if !ok {
 			continue
 		}
 		out = append(out, e)
 	}
 	return out, sc.Err()
+}
+
+// decodeEntry parses one transcript line. Only user and assistant turns are
+// conversation; any other line that carries a message is Claude Code's own
+// bookkeeping and loses it here. Since 2.1.33x, for one, every API request
+// is logged as type=="api-request-blob" lines holding the system prompt,
+// tool definitions and earlier turns: kept, they rendered as "CLAUDE" blocks,
+// counted as messages and made every session match words of the prompt. The
+// context among that is recorded once more, in place and readable, on the
+// attachment lines (see Context).
+func decodeEntry(line []byte) (Entry, bool) {
+	var e Entry
+	if err := json.Unmarshal(line, &e); err != nil {
+		return e, false
+	}
+	if e.Type != "user" && e.Type != "assistant" {
+		e.Message = nil
+	}
+	if e.Type != "attachment" || e.Attachment == nil || notContext[e.Attachment.Type] {
+		e.Rendered = nil // keeps only what Context can use
+	}
+	return e, true
 }
 
 // subagent is one agent-*.jsonl transcript plus the agent-*.meta.json beside it.

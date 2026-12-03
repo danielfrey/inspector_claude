@@ -329,3 +329,128 @@ func utf8Valid(s string) bool {
 	}
 	return true
 }
+
+// Claude Code 2.1.33x logs every API request into the transcript as
+// type=="api-request-blob" lines that carry a message (system prompt, tool
+// definitions, earlier turns). They are bookkeeping, not conversation: they
+// must neither render as Claude turns, nor count, nor be searchable.
+func TestRequestLogIsNotConversation(t *testing.T) {
+	const id = "66666666-2222-3333-4444-555555555555"
+	path := writeTranscript(t, id, []map[string]any{
+		{"type": "user", "sessionId": id, "promptSource": "typed",
+			"message": map[string]any{"role": "user", "content": "Frage"}},
+		{"type": "api-request-blob", "sessionId": id, "hash": "abc",
+			"message": map[string]any{"role": "system", "content": []any{
+				map[string]any{"type": "text", "text": "You are Claude Code, SYSTEMPROMPT"}}}},
+		{"type": "api-request-blob", "sessionId": id, "hash": "def",
+			"message": map[string]any{"role": "user", "content": []any{
+				map[string]any{"type": "text", "text": "Frage"}}}},
+		{"type": "assistant", "sessionId": id, "message": map[string]any{"role": "assistant",
+			"content": []any{map[string]any{"type": "text", "text": "Antwort"}}}},
+	}, nil, nil)
+
+	entries, err := session.ReadEntries(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range lineTexts(renderEntries(entries), false) {
+		if strings.Contains(l, "SYSTEMPROMPT") {
+			t.Fatalf("request log rendered: %q", l)
+		}
+	}
+	if html := renderSessionHTML(session.Session{ID: id}, entries); strings.Contains(html, "SYSTEMPROMPT") {
+		t.Error("request log in the HTML view")
+	}
+
+	ss, err := session.Scan(filepath.Dir(filepath.Dir(path)))
+	if err != nil || len(ss) != 1 {
+		t.Fatalf("scan: %v, %d sessions", err, len(ss))
+	}
+	if ss[0].MsgCount != 2 {
+		t.Errorf("MsgCount = %d, want 2", ss[0].MsgCount)
+	}
+	if ss[0].Matches("systemprompt") != 0 {
+		t.Error("request log is searchable")
+	}
+}
+
+// The context Claude Code injects (attachment lines) shows at the detailed
+// level only: in full in the browser view, as one line in the terminal. The
+// token counter and messages typed while Claude worked are not context, and
+// none of it is searchable or counted.
+func TestContextIsTechnicalAndNamed(t *testing.T) {
+	const id = "77777777-2222-3333-4444-555555555555"
+	att := func(kind, text string) map[string]any {
+		return map[string]any{"type": "attachment", "sessionId": id,
+			"attachment": map[string]any{"type": kind},
+			"rendered":   []any{map[string]any{"content": "<system-reminder>\n" + text + "\n</system-reminder>"}}}
+	}
+	path := writeTranscript(t, id, []map[string]any{
+		{"type": "user", "sessionId": id, "promptSource": "typed",
+			"message": map[string]any{"role": "user", "content": "Frage"}},
+		att("environment", "ENVTEXT working directory"),
+		att("instructions", "CLAUDEMDTEXT"),
+		att("total_tokens_reminder", "<total_tokens>TOKENTEXT</total_tokens>"),
+		att("queued_command", "QUEUEDTEXT"),
+		{"type": "assistant", "sessionId": id, "message": map[string]any{"role": "assistant",
+			"content": []any{map[string]any{"type": "text", "text": "Antwort"}}}},
+		att("edited_text_file", "EDITTEXT"),
+	}, nil, nil)
+	entries, err := session.ReadEntries(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	html := renderSessionHTML(session.Session{ID: id}, entries)
+	for _, want := range []string{
+		`<details class="tech"><summary>⚙ context · environment, CLAUDE.md &amp; memory · `,
+		"── environment ──\nENVTEXT working directory\n\n── CLAUDE.md &amp; memory ──\nCLAUDEMDTEXT</pre>",
+		`<summary>⚙ context · file changed on disk · 8 B</summary>`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("HTML lacks %q", want)
+		}
+	}
+	body := html[strings.Index(html, "<main>"):]
+	if strings.Index(body, "ENVTEXT") > strings.Index(body, "Antwort") || strings.Index(body, "EDITTEXT") < strings.Index(body, "Antwort") {
+		t.Error("context blocks out of place")
+	}
+	for _, not := range []string{"TOKENTEXT", "QUEUEDTEXT", "system-reminder"} {
+		if strings.Contains(html, not) {
+			t.Errorf("HTML shows %s", not)
+		}
+	}
+
+	lines := renderEntries(entries)
+	var ctxLines []string
+	for _, l := range lines {
+		if strings.Contains(l.Text, "ENVTEXT") || strings.Contains(l.Text, "CLAUDEMDTEXT") {
+			t.Errorf("terminal view prints the context text: %q", l.Text)
+		}
+		if strings.Contains(l.Text, "⚙ context") {
+			if l.Kind != kMeta {
+				t.Errorf("context line is not technical: %q", l.Text)
+			}
+			ctxLines = append(ctxLines, strings.TrimSpace(l.Text))
+		}
+	}
+	if len(ctxLines) != 2 || ctxLines[0] != "⚙ context · environment, CLAUDE.md & memory · 37 B" {
+		t.Errorf("context lines: %q", ctxLines)
+	}
+	for _, l := range lineTexts(lines, true) {
+		if strings.Contains(l, "context") {
+			t.Errorf("conversation-only view shows %q", l)
+		}
+	}
+	if _, err := renderSessionPDF(session.Session{ID: id}, entries, pdfTech); err != nil {
+		t.Error(err)
+	}
+
+	ss, err := session.Scan(filepath.Dir(filepath.Dir(path)))
+	if err != nil || len(ss) != 1 {
+		t.Fatalf("scan: %v, %d sessions", err, len(ss))
+	}
+	if ss[0].MsgCount != 2 || ss[0].Matches("envtext") != 0 || ss[0].Matches("claudemdtext") != 0 {
+		t.Errorf("context counted or searchable: %d msgs", ss[0].MsgCount)
+	}
+}

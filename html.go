@@ -108,8 +108,19 @@ func renderSessionHTML(s session.Session, entries []session.Entry) string {
 		agentBuf, agentLabel = nil, ""
 	}
 
+	// Context Claude Code injected is gathered until the next visible entry
+	// and becomes one collapsed block of the detailed level (see context.go).
+	var ctx []session.ContextPart
+	flushContext := func() {
+		if len(ctx) > 0 {
+			pending = append(pending, detailsBlock(contextSummary(ctx), contextBody(ctx)))
+			ctx = nil
+		}
+	}
+
 	for _, e := range entries {
 		if e.AgentDepth > 0 {
+			flushContext()
 			if agentLabel == "" {
 				agentLabel = e.AgentLabel
 			}
@@ -117,9 +128,14 @@ func renderSessionHTML(s session.Session, entries []session.Entry) string {
 			continue
 		}
 		flushAgent()
+		if parts := e.Context(); parts != nil {
+			ctx = append(ctx, parts...)
+			continue
+		}
 		if e.Message == nil {
 			continue
 		}
+		flushContext()
 		for _, blk := range e.Message.Blocks() {
 			switch blk.Type {
 			case "text":
@@ -193,6 +209,7 @@ func renderSessionHTML(s session.Session, entries []session.Entry) string {
 		}
 	}
 	flushAgent()
+	flushContext()
 	flushTech()
 
 	b.WriteString(renderTOC(toc))

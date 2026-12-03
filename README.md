@@ -100,7 +100,7 @@ its own shortcuts, deliberately close to the TUI's:
 
 | Keys | Action |
 |------|--------|
-| `t`             | cycle the detail level: `0` questions + answers → `1` + intermediate steps → `2` + tool calls and results (wraps) |
+| `t`             | cycle the detail level: `0` questions + answers → `1` + intermediate steps → `2` + tool calls, results and injected context (wraps) |
 | `n` / `shift+n` | jump to the next / previous question or answer |
 | click a Claude role line | expand/collapse every technical block of that turn at once |
 | click `▸`/`▾`   | the same, via the explicit toggle at the right edge of the role line |
@@ -130,8 +130,17 @@ handles them explicitly:
   a conversation held in another language. They are labelled `⚑ TASK
   NOTIFICATION` and `⟲ CONTEXT COMPACTED` instead of `▶ YOU`, and kept out of
   the table of contents, which stays an index of real questions and answers.
+- **Injected context.** Besides the conversation, Claude Code feeds the model
+  context of its own — environment, CLAUDE.md and memory, tool, agent and skill
+  listings, a file that changed on disk, a new working directory — and records
+  it as `attachment` lines where it happened. It appears as `⚙ context · <what>
+  · <size>`: in the browser view as a collapsed block holding the full text, in
+  the terminal and the PDF as that one line, since at the start of a session it
+  easily runs to 50 KB. It is not searchable, so words of the system prompt do
+  not make every session match. (Since 2.1.33x Claude Code also logs each raw
+  API request as `api-request*` lines; those are bookkeeping and ignored.)
 
-Both count as technical content: detail level `2` shows them, the
+All three count as technical content: detail level `2` shows them, the
 conversation-only view and the condensed levels leave them out.
 
 ### Two independent searches

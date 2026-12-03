@@ -348,8 +348,18 @@ func (d *pdfDoc) body(entries []session.Entry, detail int, toc []pdfTOCEntry) {
 		agentBuf, agentLabel = nil, ""
 	}
 
+	// Context Claude Code injected is named, not printed (see context.go).
+	var ctx []session.ContextPart
+	flushContext := func() {
+		if len(ctx) > 0 && detail >= pdfTech {
+			d.techBlock("⚙ context", contextKinds(ctx)+" · "+contextSize(ctx))
+		}
+		ctx = nil
+	}
+
 	for _, e := range entries {
 		if e.AgentDepth > 0 {
+			flushContext()
 			if agentLabel == "" {
 				agentLabel = e.AgentLabel
 			}
@@ -357,9 +367,14 @@ func (d *pdfDoc) body(entries []session.Entry, detail int, toc []pdfTOCEntry) {
 			continue
 		}
 		flushAgent()
+		if parts := e.Context(); parts != nil {
+			ctx = append(ctx, parts...)
+			continue
+		}
 		if e.Message == nil {
 			continue
 		}
+		flushContext()
 		for _, blk := range e.Message.Blocks() {
 			switch blk.Type {
 			case "text":
@@ -415,6 +430,7 @@ func (d *pdfDoc) body(entries []session.Entry, detail int, toc []pdfTOCEntry) {
 		}
 	}
 	flushAgent()
+	flushContext()
 }
 
 // roleBar prints a "You" / "Claude" line. Answers and questions get the soft
