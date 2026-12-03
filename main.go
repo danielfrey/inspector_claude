@@ -6,6 +6,12 @@
 //
 //	inspector_claude --search "kamal 2.8"
 //	inspector_claude --show <session-id-or-path>
+//
+// Migration (CLI only):
+//
+//	inspector_claude --export <project-path> [--out file.claude_sessions]
+//	inspector_claude --import file.claude_sessions [--to <project-path>]
+//	inspector_claude --move <old-project-path> --to <new-project-path>
 package main
 
 import (
@@ -16,6 +22,7 @@ import (
 	"sort"
 	"strings"
 
+	"inspector_claude/internal/migrate"
 	"inspector_claude/internal/session"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -34,15 +41,37 @@ func main() {
 		htmlFlag   = flag.String("html", "", "render one session (by id or path) as HTML to stdout")
 		openFlag   = flag.String("open", "", "render one session and open it in the browser, then exit")
 		pdfFlag    = flag.String("pdf", "", "render one session (by id or path) as PDF")
-		outFlag    = flag.String("out", "", "with --pdf: output file (\"-\" = stdout); default: temp file, opened")
+		outFlag    = flag.String("out", "", "with --pdf: output file (\"-\" = stdout); default: temp file, opened\nwith --export: archive file (\"-\" = stdout); default: <project>.claude_sessions")
 		detailFlag = flag.Int("detail", 0, "with --pdf: 0 = questions+answers, 1 = +steps, 2 = +tool calls")
 		resumeFlag = flag.String("resume", "", "resume one session (by id or path) with claude, in its own directory")
 		versFlag   = flag.Bool("version", false, "print version and exit")
+
+		exportFlag = flag.String("export", "", "write all Claude Code data of one project (its path) to a .claude_sessions file")
+		importFlag = flag.String("import", "", "restore a .claude_sessions file (\"-\" = stdin); --to puts the project at another path")
+		moveFlag   = flag.String("move", "", "re-home a project's Claude Code data from this path to --to (the folder itself is not moved)")
+		toFlag     = flag.String("to", "", "with --import: the project's path on this machine (default: as exported)\nwith --move: the project's new path")
+		dryFlag    = flag.Bool("dry-run", false, "with --import/--move: show what would change, change nothing")
+		overFlag   = flag.Bool("overwrite", false, "with --export: replace an existing file\nwith --import: replace local files and settings that differ")
+		forceFlag  = flag.Bool("force", false, "with --import/--move: proceed even though claude is running in the project")
 	)
 	flag.Parse()
 
 	if *versFlag {
 		fmt.Println("inspector_claude", version)
+		return
+	}
+
+	store := migrate.NewStore(*root)
+	opt := migrate.Options{DryRun: *dryFlag, Force: *forceFlag, Overwrite: *overFlag}
+	switch {
+	case *exportFlag != "":
+		cliExport(store, *exportFlag, *outFlag, *overFlag)
+		return
+	case *importFlag != "":
+		cliImport(store, *importFlag, *toFlag, opt)
+		return
+	case *moveFlag != "":
+		cliMove(store, *moveFlag, *toFlag, opt)
 		return
 	}
 

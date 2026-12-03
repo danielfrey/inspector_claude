@@ -51,6 +51,9 @@ inspector_claude --resume <session-id>  # continue that chat in claude, in its o
 inspector_claude --pdf <session-id>     # render as PDF and open it (print from there)
 inspector_claude --pdf <id> --out x.pdf  # write the PDF to a file ("-" = stdout)
 inspector_claude --root /path/to/dir   # use a non-default transcripts root
+inspector_claude --export <project-path>               # project's Claude data -> <name>.claude_sessions
+inspector_claude --import x.claude_sessions [--to <path>]  # restore it, optionally elsewhere
+inspector_claude --move <old-path> --to <new-path>     # follow a moved project folder
 ```
 
 ### Two browse views
@@ -190,6 +193,69 @@ questions and answers plus their page numbers. Fonts are compiled into the
 binary, so this needs no browser, no headless Chrome and no system fonts — it is
 still one static executable, about 2 MB larger for it.
 
+### Moving projects: export, import, move (CLI only)
+
+Claude Code ties a project's sessions to its absolute path: the transcripts live
+in `~/.claude/projects/<encoded path>/` (every character but letters and digits
+becomes `-`), and the path is also written into the data itself. Copying a
+project to another Mac or moving its folder therefore loses its history in
+`claude --resume`. Three commands take care of it:
+
+```sh
+# on the old machine
+inspector_claude --export ~/development/rails/min_p          # -> ./min_p.claude_sessions
+inspector_claude --export . --out /Volumes/stick/min_p.claude_sessions
+
+# on the new machine — same path, or wherever the project lives now
+inspector_claude --import min_p.claude_sessions
+inspector_claude --import min_p.claude_sessions --to ~/code/min_p
+
+# same machine, project folder moved (before or after you move it yourself)
+inspector_claude --move ~/development/rails/marktplatz --to ~/development/rails__new/marktplatz
+```
+
+What travels with a project (and with every path below it, such as subfolders
+and worktrees that got sessions of their own):
+
+| Data | Where |
+|------|-------|
+| sessions, subagent runs, saved tool output | `~/.claude/projects/<dir>/` |
+| project memory | `~/.claude/projects/<dir>/memory/` |
+| `/rewind` checkpoints | `~/.claude/file-history/<session>/` |
+| plans the sessions wrote | `~/.claude/plans/<slug>.md` |
+| prompt history (arrow-up recall) | the project's lines of `~/.claude/history.jsonl`, plus long pastes in `paste-cache/` |
+| permissions, MCP servers, trust | the project's entry in `~/.claude.json` (`projects`, `githubRepoPaths`) |
+
+(`--move` leaves checkpoints, plans and pastes where they are: they are filed by
+session, not by path.)
+
+The project path is rewritten wherever it was recorded — every entry's `cwd`,
+paths in messages and tool calls, checkpoint keys, memory files, history lines,
+settings keys — and so is the path of `~/.claude` itself when the new machine's
+user name differs. A path is only replaced where it stands on its own:
+`…/min_p` never touches `…/min_p_v3`. Two things are left as they are on
+purpose: the contents of checkpoints (they are your files' old contents) and
+Claude Code's `api-request*` log lines (hash-keyed copies of raw API requests,
+not the conversation; editing them could break those hashes). Modification
+times are kept, so session lists keep their order.
+
+- **Nothing is lost on import.** Files already there stay unless the archive
+  holds the same session grown further (then it is updated); a file that
+  differs otherwise is reported and kept (`--overwrite` replaces it). History
+  lines are merged by time without duplicates, existing settings for the path
+  win (`--overwrite` again). Importing the same archive twice changes nothing.
+- **`--dry-run`** shows what `--import` or `--move` would do.
+- **Quit claude in that project first.** A running session writes its state
+  back under the old path; both commands refuse while one runs there
+  (`--force` overrides).
+- `--move` does not move the project folder itself — use `mv` or the Finder,
+  before or after. If claude was already started at the new place, the old
+  sessions are merged in; a file name present on both sides stops the move
+  before anything changes.
+- On macOS, paths are matched without regard to case, as the file system does,
+  and an existing target path takes the case it has on disk.
+- The archive is a gzip'd tar (`manifest.json` first), readable with `tar tzf`.
+
 ### Source badge
 
 Each session shows how it was launched, read from the transcript's `entrypoint`
@@ -219,5 +285,7 @@ tui.go                      Bubble Tea model: list + detail views, search, highl
 render.go                   transcript entries -> display lines
 html.go                     transcript entries -> standalone HTML (--html/--open)
 pdf.go                      transcript entries -> PDF (--pdf), fonts embedded
+migrate_cli.go              --export / --import / --move output
 internal/session/session.go tolerant JSONL reader + on-disk index (Scan/ReadEntries)
+internal/migrate/           project data: export archive, import, move, path rewriting
 ```
