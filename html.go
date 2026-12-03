@@ -185,6 +185,9 @@ func renderSessionHTML(s session.Session, entries []session.Entry) string {
 					toc = append(toc, tocEntry{ID: id, Kind: cls, Mark: mark, Label: tocLabel(blk.Text)})
 				}
 				body.WriteString("<section class=\"" + sectionCls + "\"" + attrID + "><div class=\"role\">" + role)
+				if cls == "user" && e.Queued() {
+					body.WriteString("<span class=\"role-note\"> · " + queuedNote + "</span>")
+				}
 				// The assistant role line carries a toggle icon on its right
 				// edge; it opens/closes every collapsible block of the group that
 				// follows this turn. Orphan buttons (no following group) are
@@ -287,7 +290,11 @@ func answerTextBlocks(entries []session.Entry) map[int]bool {
 				continue
 			}
 			if e.Type == "user" {
-				closeTurn() // a user message ends the current Claude turn
+				// A user message ends the current Claude turn — unless it
+				// reached Claude while that turn was still running.
+				if !e.MidTurn {
+					closeTurn()
+				}
 				continue
 			}
 			last = asstN
@@ -544,6 +551,7 @@ main{padding-top:16px;padding-bottom:64px}
 /* A soft ~10% bar behind the role line makes You/Claude jump out. For Claude it
    marks only the always-visible answers, not intermediate narration or tech. */
 .turn.user .role{color:var(--user);background:color-mix(in srgb,var(--user) 12%,transparent)}
+.turn .role .role-note{font-weight:400;text-transform:none;letter-spacing:0;opacity:.75}
 .turn.assistant .role{color:var(--claude)}
 .turn.assistant.answer .role{background:color-mix(in srgb,var(--claude) 12%,transparent)}
 .turn p{margin:.5em 0}

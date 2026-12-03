@@ -454,3 +454,76 @@ func TestContextIsTechnicalAndNamed(t *testing.T) {
 		t.Errorf("context counted or searchable: %d msgs", ss[0].MsgCount)
 	}
 }
+
+// Newer Claude Code versions deliver a message sent while Claude works as a
+// queued_command attachment inside the running turn; background tasks and
+// agents report back the same way. The person's message is theirs ("You",
+// marked as sent meanwhile), the others are machine turns, and none of them
+// ends Claude's turn: the narration before stays a step.
+func TestQueuedMessages(t *testing.T) {
+	const id = "88888888-2222-3333-4444-555555555555"
+	queued := func(prompt string, a map[string]any) map[string]any {
+		a["type"], a["prompt"] = "queued_command", prompt
+		return map[string]any{"type": "attachment", "sessionId": id, "attachment": a,
+			"rendered": []any{map[string]any{"content": "<system-reminder>\nThe user sent a new message while you were working:\n" + prompt + "\n</system-reminder>"}}}
+	}
+	path := writeTranscript(t, id, []map[string]any{
+		{"type": "user", "sessionId": id, "promptSource": "typed",
+			"message": map[string]any{"role": "user", "content": "Mach das Bild"}},
+		{"type": "assistant", "sessionId": id, "message": map[string]any{"role": "assistant",
+			"content": []any{map[string]any{"type": "text", "text": "Ich zeichne es."}}}},
+		queued("Der strich geht durch das Bild", map[string]any{"commandMode": "prompt", "origin": map[string]any{"kind": "human"}, "humanTurn": true}),
+		queued("<task-notification>TASKDONE</task-notification>", map[string]any{"commandMode": "task-notification", "origin": map[string]any{"kind": "task-notification"}}),
+		queued("<agent-message>PEERTEXT</agent-message>", map[string]any{"commandMode": "prompt", "origin": map[string]any{"kind": "peer"}, "isMeta": true}),
+		{"type": "assistant", "sessionId": id, "message": map[string]any{"role": "assistant",
+			"content": []any{map[string]any{"type": "text", "text": "Fertig, ohne Strich."}}}},
+		{"type": "user", "sessionId": id, "promptSource": "queued", "origin": map[string]any{"kind": "human"},
+			"message": map[string]any{"role": "user", "content": "Danke (alte Form)"}},
+	}, nil, nil)
+	entries, err := session.ReadEntries(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var heads []string
+	for _, l := range renderEntries(entries) {
+		if l.Kind == kHeaderYou || l.Kind == kMeta && strings.HasPrefix(l.Text, "⚑") || strings.HasPrefix(l.Text, "⚙ SYSTEM") {
+			heads = append(heads, l.Text)
+		}
+		if strings.Contains(l.Text, "Ich zeichne es.") && !l.Step {
+			t.Error("narration before a queued message became an answer")
+		}
+	}
+	want := []string{"▶ YOU", "▶ YOU  · while Claude was working", metaHeader(session.UserTask), metaHeader(session.UserSystem), "▶ YOU  · while Claude was working"}
+	if strings.Join(heads, "|") != strings.Join(want, "|") {
+		t.Errorf("headers:\n got %q\nwant %q", heads, want)
+	}
+
+	html := renderSessionHTML(session.Session{ID: id}, entries)
+	for _, w := range []string{
+		`<div class="role">You<span class="role-note"> · while Claude was working</span></div>` + "\n<p>Der strich geht durch das Bild</p>",
+		`toc-text">Der strich geht durch das Bild<`,
+		`<section class="turn assistant step"><div class="role">Claude`,
+	} {
+		if !strings.Contains(html, w) {
+			t.Errorf("HTML lacks %q", w)
+		}
+	}
+	if strings.Count(html, `class="turn assistant answer"`) != 1 {
+		t.Error("expected exactly one answer")
+	}
+	if strings.Contains(html, "toc-text\">&lt;task-notification") || strings.Contains(html, "toc-text\">&lt;agent-message") {
+		t.Error("machine turn in the TOC")
+	}
+	if _, err := renderSessionPDF(session.Session{ID: id}, entries, pdfQA); err != nil {
+		t.Error(err)
+	}
+
+	ss, err := session.Scan(filepath.Dir(filepath.Dir(path)))
+	if err != nil || len(ss) != 1 {
+		t.Fatalf("scan: %v, %d sessions", err, len(ss))
+	}
+	if ss[0].Matches("der strich geht") != 1 {
+		t.Error("queued message not searchable")
+	}
+}

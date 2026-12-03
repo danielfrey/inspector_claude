@@ -52,11 +52,20 @@ type Entry struct {
 	// never present in the file itself. Depth 0 is the main conversation.
 	AgentDepth int    `json:"-"`
 	AgentLabel string `json:"-"`
+
+	// MidTurn marks a user turn delivered while Claude was still working
+	// (see decodeEntry): it does not end Claude's turn.
+	MidTurn bool `json:"-"`
 }
 
-// EntryAttachment names the kind of an attachment line.
+// EntryAttachment is the attachment of an attachment line: its kind and,
+// for a queued_command, the message and where it came from.
 type EntryAttachment struct {
-	Type string `json:"type"`
+	Type        string          `json:"type"`
+	Prompt      json.RawMessage `json:"prompt"`
+	CommandMode string          `json:"commandMode"` // "prompt" or "task-notification"
+	Origin      *EntryOrigin    `json:"origin"`      // "human", "peer", "task-notification"
+	IsMeta      bool            `json:"isMeta"`
 }
 
 // ContextPart is one piece of context Claude Code injected into a session.
@@ -122,6 +131,11 @@ const (
 	UserCompact                 // the summary injected when the context was compacted
 	UserSystem                  // any other system-generated turn
 )
+
+// Queued reports a message the person typed while Claude was still working.
+func (e Entry) Queued() bool {
+	return e.Type == "user" && e.PromptSource == "queued"
+}
 
 // UserKind reports what produced this user turn.
 func (e Entry) UserKind() UserKind {
@@ -520,10 +534,42 @@ func decodeEntry(line []byte) (Entry, bool) {
 	if e.Type != "user" && e.Type != "assistant" {
 		e.Message = nil
 	}
+	if e.Type == "attachment" && e.Attachment != nil && e.Attachment.Type == "queued_command" {
+		queuedTurn(&e)
+	}
 	if e.Type != "attachment" || e.Attachment == nil || notContext[e.Attachment.Type] {
 		e.Rendered = nil // keeps only what Context can use
 	}
 	return e, true
+}
+
+// queuedTurn turns a queued_command attachment into the user turn it is.
+// Newer Claude Code versions deliver a message sent while Claude is working
+// inside the running turn, as such an attachment, where older ones wrote a
+// user line with promptSource "queued" — and background tasks and agents
+// report back the same way. The entry is given the markers a user line of
+// that origin would carry, so every view treats both forms alike; MidTurn
+// keeps it from ending Claude's turn, which goes on after it.
+func queuedTurn(e *Entry) {
+	a := e.Attachment
+	var text string
+	if json.Unmarshal(a.Prompt, &text) == nil && strings.TrimSpace(text) == "" {
+		return
+	}
+	if len(a.Prompt) == 0 || a.Prompt[0] != '"' && a.Prompt[0] != '[' {
+		return
+	}
+	e.Type = "user"
+	e.Message = &Message{Role: "user", Content: a.Prompt}
+	e.MidTurn = true
+	switch {
+	case a.Origin != nil && a.Origin.Kind == "human" || a.Origin == nil && a.CommandMode == "prompt" && !a.IsMeta:
+		e.Origin, e.PromptSource = &EntryOrigin{Kind: "human"}, "queued"
+	case a.CommandMode == "task-notification" || a.Origin != nil && a.Origin.Kind == "task-notification":
+		e.Origin, e.PromptSource = &EntryOrigin{Kind: "task-notification"}, "system"
+	default:
+		e.Origin, e.PromptSource = a.Origin, "system"
+	}
 }
 
 // subagent is one agent-*.jsonl transcript plus the agent-*.meta.json beside it.

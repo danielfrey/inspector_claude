@@ -392,7 +392,11 @@ func (d *pdfDoc) body(entries []session.Entry, detail int, toc []pdfTOCEntry) {
 					}
 					d.ensure(d.lineHeight(pdfBodyPt) * 2)
 					anchor()
-					d.roleBar("You", pdfUser, true)
+					label := "You"
+					if e.Queued() {
+						label += " · " + queuedNote
+					}
+					d.roleBar(label, pdfUser, true)
 					d.markdown(blk.Text)
 					continue
 				}

@@ -130,6 +130,8 @@ handles them explicitly:
   a conversation held in another language. They are labelled `⚑ TASK
   NOTIFICATION` and `⟲ CONTEXT COMPACTED` instead of `▶ YOU`, and kept out of
   the table of contents, which stays an index of real questions and answers.
+  Background tasks and agents may also report back in the middle of Claude's
+  turn, as `queued_command` attachments; those are labelled the same way.
 - **Injected context.** Besides the conversation, Claude Code feeds the model
   context of its own — environment, CLAUDE.md and memory, tool, agent and skill
   listings, a file that changed on disk, a new working directory — and records
@@ -142,6 +144,13 @@ handles them explicitly:
 
 All three count as technical content: detail level `2` shows them, the
 conversation-only view and the condensed levels leave them out.
+
+What *you* type while Claude is still working is the opposite case: your words,
+recorded as if they were not. Claude receives such a message in the middle of
+its turn, and newer Claude Code versions file it as a `queued_command`
+attachment rather than a user line. It is shown as yours at every level —
+`▶ YOU · while Claude was working` — and is searchable; since Claude's turn
+goes on after it, the narration before it stays an intermediate step.
 
 ### Two independent searches
 

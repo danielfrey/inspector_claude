@@ -30,6 +30,10 @@ func (k lineKind) tech() bool {
 	return k == kThinking || k == kTool || k == kMeta || k == kAgent
 }
 
+// queuedNote marks a message the person sent while Claude was still working,
+// which reached Claude in the middle of its turn.
+const queuedNote = "while Claude was working"
+
 // metaHeader labels a user turn that the person did not type, so a machine's
 // (usually English) text is never presented as their own words.
 func metaHeader(k session.UserKind) string {
@@ -133,7 +137,11 @@ func renderEntries(entries []session.Entry) []Line {
 						continue
 					}
 					one("", kText)
-					one("▶ YOU", kHeaderYou)
+					header := "▶ YOU"
+					if e.Queued() {
+						header += "  · " + queuedNote
+					}
+					one(header, kHeaderYou)
 					add(markdownBlock(b.Text))
 				} else {
 					// A Claude text block is either a final answer or intermediate
